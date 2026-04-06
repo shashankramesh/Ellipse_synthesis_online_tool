@@ -89,8 +89,8 @@ class ServerInterface():
 	def ellipse2Image(self, ellipses):
 
 		for ii in range(len(ellipses)):
-			idx_x = int((ellipses[ii]['cx'] + 3.15)/6.3)
-			idx_y = int((ellipses[ii]['cy'] + 3.15)/6.3)
+			idx_x = int((ellipses[ii]['cx'] + 3.15)/0.1)
+			idx_y = int((ellipses[ii]['cy'] + 3.15)/0.1)
 			ellipse_ratio = ellipses[ii]['ry']/ellipses[ii]['rx']
 			ellipse_orien = torch.tensor(ellipses[ii]['rotation'])
 			self.Jimg[idx_x, idx_y, 0] = torch.cos(ellipse_orien)**2 + (ellipse_ratio**2)*torch.sin(ellipse_orien)**2
@@ -101,7 +101,7 @@ class ServerInterface():
         
 		self.ellipse2Image(ellipses)
 
-		return self.five_bar_inference.predict(self.Jimg.unsqueeze(0).transpose(1, 3).to(self.device), 0).to("cpu").detach().numpy()
+		return self.five_bar_inference.predict(self.Jimg.unsqueeze(0).transpose(1, 3).to(self.device), 0).squeeze().to("cpu").detach().numpy()
 
 
 #if __name__ == "__main__":
