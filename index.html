@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ellipse Synthesis Interface</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #f4f4f9;
+            margin: 20px;
+            color: #333;
+        }
+        #toolbar {
+            margin-bottom: 15px;
+            display: flex;
+            gap: 10px;
+        }
+        button {
+            padding: 8px 16px;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            border: none;
+            border-radius: 6px;
+            background-color: #2563eb;
+            color: white;
+            transition: background-color 0.2s;
+        }
+        button:hover {
+            background-color: #1d4ed8;
+        }
+        #clearBtn {
+            background-color: #ef4444;
+        }
+        #clearBtn:hover {
+            background-color: #b91c1c;
+        }
+        canvas {
+            background-color: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            cursor: crosshair;
+        }
+        .instructions {
+            margin-top: 10px;
+            font-size: 14px;
+            color: #64748b;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="toolbar">
+        <button id="clearBtn">Clear Canvas</button>
+        <button id="synthesizeBtn">Synthesize Five-bar</button>
+    </div>
+
+    <!-- The Canvas Element -->
+    <canvas id="designCanvas" width="630" height="630"></canvas>
+    
+    <div class="instructions">
+        <strong>How to use:</strong> 1. Click to set center. 2. Drag & release to set major axis. 3. Move & click to set minor axis.<br>
+        <strong>Edit:</strong> Drag the ellipse body to move it. Drag the red/green dots to resize axes.
+    </div>
+
+    <script>
+        const canvas = document.getElementById('designCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // --- Configuration ---
+        // Change this value to modify the fill color of the ellipses
+        const ELLIPSE_FILL_COLOR = 'rgba(255, 100, 100, 0.3)'; // Light red with 30% opacity
+        
+        // Define the Cartesian coordinate system parameters
+        const coordinateRange = 3.15;
+        const scale = canvas.width / (coordinateRange * 2); // pixels per Cartesian unit
+
+        // Helper functions to map between Screen Pixels and Cartesian Coordinates
+        function toCartesian(px, py) {
+            return {
+                x: (px - canvas.width / 2) / scale,
+                y: -(py - canvas.height / 2) / scale // Invert Y-axis
+            };
+        }
+
+        function toPixels(cx, cy) {
+            return {
+                x: cx * scale + canvas.width / 2,
+                y: -cy * scale + canvas.height / 2 // Invert Y-axis
+            };
+        }
+        
+        let interactionState = 0; // 0: Idle, 1: Draw Major, 2: Draw Minor, 3: Drag Body, 4: Drag Major Dot, 5: Drag Minor Dot
+        let tempEllipse = null;
+        let selectedEllipseIndex = -1;
+        let dragOffsetX = 0;
+        let dragOffsetY = 0;
+        
+        // Array holding the mathematical data for the backend algorithms
+        let ellipses = [];
+
+        // Hit detection function to find what the user is clicking or hovering on
+        function getHitTarget(px, py) {
+            const cart = toCartesian(px, py);
+            // Iterate backwards to interact with the top-most ellipse first
+            for (let i = ellipses.length - 1; i >= 0; i--) {
+                const ell = ellipses[i];
+                
+                // 1. Check Major Dot (Red)
+                const majorX = ell.cx + ell.rx * Math.cos(ell.rotation);
+                const majorY = ell.cy + ell.rx * Math.sin(ell.rotation);
+                const majorPx = toPixels(majorX, majorY);
+                if (Math.hypot(px - majorPx.x, py - majorPx.y) < 8) return { type: 'major', index: i };
+
+                // 2. Check Minor Dot (Green)
+                const minorX = ell.cx + ell.minorSign * ell.ry * -Math.sin(ell.rotation);
+                const minorY = ell.cy + ell.minorSign * ell.ry * Math.cos(ell.rotation);
+                const minorPx = toPixels(minorX, minorY);
+                if (Math.hypot(px - minorPx.x, py - minorPx.y) < 8) return { type: 'minor', index: i };
+
+                // 3. Check Ellipse Body
+                const dx = cart.x - ell.cx;
+                const dy = cart.y - ell.cy;
+                // Rotate back to axis-aligned coordinates
+                const localX = dx * Math.cos(-ell.rotation) - dy * Math.sin(-ell.rotation);
+                const localY = dx * Math.sin(-ell.rotation) + dy * Math.cos(-ell.rotation);
+                // Standard ellipse equation check
+                if ((localX * localX) / Math.max(0.0001, ell.rx * ell.rx) + (localY * localY) / Math.max(0.0001, ell.ry * ell.ry) <= 1) {
+                    return { type: 'body', index: i };
+                }
+            }
+            return null; // No hit
+        }
+
+        // --- Event Listeners for Mouse Interaction ---
+        
+        canvas.addEventListener('mousedown', (e) => {
+            if (interactionState === 0) {
+                const hit = getHitTarget(e.offsetX, e.offsetY);
+                if (hit) {
+                    // Clicked an existing ellipse
+                    selectedEllipseIndex = hit.index;
+                    if (hit.type === 'major') {
+                        interactionState = 4;
+                    } else if (hit.type === 'minor') {
+                        interactionState = 5;
+                    } else if (hit.type === 'body') {
+                        interactionState = 3;
+                        const cart = toCartesian(e.offsetX, e.offsetY);
+                        dragOffsetX = cart.x - ellipses[selectedEllipseIndex].cx;
+                        dragOffsetY = cart.y - ellipses[selectedEllipseIndex].cy;
+                    }
+                } else {
+                    // Clicked empty space: start drawing new ellipse
+                    interactionState = 1;
+                    const cart = toCartesian(e.offsetX, e.offsetY);
+                    tempEllipse = {
+                        cx: cart.x,
+                        cy: cart.y,
+                        rx: 0,
+                        ry: 0.02, // Start with a very thin line representation (Cartesian units)
+                        rotation: 0,
+                        minorSign: 1
+                    };
+                }
+            } else if (interactionState === 2) {
+                // Finalize the ellipse and return to idle state
+                if (tempEllipse.rx > 0 && tempEllipse.ry > 0) {
+                    ellipses.push({ ...tempEllipse });
+                }
+                interactionState = 0;
+                tempEllipse = null;
+                redrawCanvas();
+            }
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            if (interactionState === 0) {
+                // Hover cursor effects
+                const hit = getHitTarget(e.offsetX, e.offsetY);
+                if (hit) {
+                    canvas.style.cursor = hit.type === 'body' ? 'move' : 'pointer';
+                } else {
+                    canvas.style.cursor = 'crosshair';
+                }
+                return;
+            }
+            
+            redrawCanvas();
+            const cart = toCartesian(e.offsetX, e.offsetY);
+            
+            if (interactionState === 1 || interactionState === 2) {
+                // --- Drawing Phase ---
+                const dx = cart.x - tempEllipse.cx;
+                const dy = cart.y - tempEllipse.cy;
+                
+                if (interactionState === 1) {
+                    // Phase 1: Setting major axis (distance and rotation)
+                    tempEllipse.rx = Math.hypot(dx, dy);
+                    tempEllipse.rotation = Math.atan2(dy, dx);
+                    tempEllipse.ry = 0.02; // Keep it flat until phase 2
+                    tempEllipse.minorSign = 1;
+                } else if (interactionState === 2) {
+                    // Phase 2: Setting minor axis (perpendicular distance)
+                    const projection = -dx * Math.sin(tempEllipse.rotation) + dy * Math.cos(tempEllipse.rotation);
+                    tempEllipse.ry = Math.max(0.02, Math.abs(projection));
+                    tempEllipse.minorSign = projection >= 0 ? 1 : -1;
+                }
+                drawEllipse(tempEllipse.cx, tempEllipse.cy, tempEllipse.rx, tempEllipse.ry, tempEllipse.rotation, tempEllipse.minorSign, 'blue', true);
+                
+            } else if (interactionState >= 3) {
+                // --- Dragging Phase ---
+                const ell = ellipses[selectedEllipseIndex];
+                
+                if (interactionState === 3) {
+                    // Drag Body
+                    ell.cx = cart.x - dragOffsetX;
+                    ell.cy = cart.y - dragOffsetY;
+                } else if (interactionState === 4) {
+                    // Drag Major Axis
+                    const dx = cart.x - ell.cx;
+                    const dy = cart.y - ell.cy;
+                    ell.rx = Math.max(0.01, Math.hypot(dx, dy));
+                    ell.rotation = Math.atan2(dy, dx);
+                } else if (interactionState === 5) {
+                    // Drag Minor Axis
+                    const dx = cart.x - ell.cx;
+                    const dy = cart.y - ell.cy;
+                    const projection = -dx * Math.sin(ell.rotation) + dy * Math.cos(ell.rotation);
+                    ell.ry = Math.max(0.01, Math.abs(projection));
+                    ell.minorSign = projection >= 0 ? 1 : -1;
+                }
+                
+                // Highlight the actively dragged ellipse in blue
+                drawEllipse(ell.cx, ell.cy, ell.rx, ell.ry, ell.rotation, ell.minorSign, 'blue', false);
+            }
+        });
+
+        canvas.addEventListener('mouseup', (e) => {
+            if (interactionState === 1) {
+                if (tempEllipse.rx > 0) {
+                    interactionState = 2; // Transition to setting minor axis
+                } else {
+                    // Cancel if the user just clicked without dragging
+                    interactionState = 0;
+                    tempEllipse = null;
+                    redrawCanvas();
+                }
+            } else if (interactionState >= 3) {
+                // End dragging interaction
+                interactionState = 0;
+                selectedEllipseIndex = -1;
+                redrawCanvas();
+            }
+        });
+
+        // --- Drawing Logic ---
+
+        function drawGrid() {
+            ctx.strokeStyle = '#e2e8f0';
+            ctx.lineWidth = 1;
+
+            // Draw grid lines (every 0.5 units)
+            for (let i = -3; i <= 3; i += 0.5) {
+                // Vertical lines
+                let px = toPixels(i, 0).x;
+                ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, canvas.height); ctx.stroke();
+                
+                // Horizontal lines
+                let py = toPixels(0, i).y;
+                ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(canvas.width, py); ctx.stroke();
+            }
+
+            // Draw Axes
+            ctx.strokeStyle = '#94a3b8';
+            ctx.lineWidth = 2;
+            
+            let origin = toPixels(0, 0);
+            
+            // X-axis
+            ctx.beginPath(); ctx.moveTo(0, origin.y); ctx.lineTo(canvas.width, origin.y); ctx.stroke();
+            
+            // Y-axis
+            ctx.beginPath(); ctx.moveTo(origin.x, 0); ctx.lineTo(origin.x, canvas.height); ctx.stroke();
+            
+            // Labels
+            ctx.fillStyle = '#64748b';
+            ctx.font = '12px sans-serif';
+            ctx.fillText("0", origin.x + 5, origin.y - 5);
+            ctx.fillText("3.15", canvas.width - 30, origin.y - 5);
+            ctx.fillText("-3.15", 5, origin.y - 5);
+            ctx.fillText("3.15", origin.x + 5, 15);
+            ctx.fillText("-3.15", origin.x + 5, canvas.height - 5);
+        }
+
+        function drawEllipse(cx, cy, rx, ry, rotation, minorSign = 1, color = 'black', isTemp = false) {
+            const centerPx = toPixels(cx, cy);
+            const rxPx = rx * scale;
+            const ryPx = ry * scale;
+            const canvasRotation = -rotation; // Invert rotation because canvas Y goes down
+
+            // Draw the ellipse
+            ctx.beginPath();
+            ctx.ellipse(centerPx.x, centerPx.y, rxPx, ryPx, canvasRotation, 0, 2 * Math.PI);
+            
+            // Fill the ellipse
+            ctx.fillStyle = ELLIPSE_FILL_COLOR;
+            ctx.fill();
+            
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Major axis guideline (Red)
+            ctx.beginPath();
+            const startMajorPx = toPixels(cx - Math.cos(rotation) * rx, cy - Math.sin(rotation) * rx);
+            const tipPx = toPixels(cx + Math.cos(rotation) * rx, cy + Math.sin(rotation) * rx);
+            ctx.moveTo(startMajorPx.x, startMajorPx.y);
+            ctx.lineTo(tipPx.x, tipPx.y);
+            ctx.strokeStyle = 'red';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([5, 5]); 
+            ctx.stroke();
+            
+            // Minor axis guideline (Green)
+            const ux = -Math.sin(rotation);
+            const uy = Math.cos(rotation);
+            const startMinorPx = toPixels(cx - ux * ry, cy - uy * ry);
+            const endMinorPx = toPixels(cx + ux * ry, cy + uy * ry);
+            
+            ctx.beginPath();
+            ctx.moveTo(startMinorPx.x, startMinorPx.y);
+            ctx.lineTo(endMinorPx.x, endMinorPx.y);
+            ctx.strokeStyle = '#10b981'; // Green
+            ctx.stroke();
+            
+            ctx.setLineDash([]); // Reset line dash for the next drawings
+            
+            // --- Draw Key Points ---
+            
+            // 1. Center point (Black)
+            ctx.beginPath();
+            ctx.arc(centerPx.x, centerPx.y, 4, 0, 2 * Math.PI);
+            ctx.fillStyle = 'black';
+            ctx.fill();
+
+            // 2. Major axis end used by user (Red)
+            const majorX = cx + rx * Math.cos(rotation);
+            const majorY = cy + rx * Math.sin(rotation);
+            const majorPx = toPixels(majorX, majorY);
+            ctx.beginPath();
+            ctx.arc(majorPx.x, majorPx.y, 4, 0, 2 * Math.PI);
+            ctx.fillStyle = 'red';
+            ctx.fill();
+
+            // 3. Minor axis end used by user (Green)
+            const minorX = cx + minorSign * ry * -Math.sin(rotation);
+            const minorY = cy + minorSign * ry * Math.cos(rotation);
+            const minorPx = toPixels(minorX, minorY);
+            ctx.beginPath();
+            ctx.arc(minorPx.x, minorPx.y, 4, 0, 2 * Math.PI);
+            ctx.fillStyle = '#10b981'; // Green
+            ctx.fill();
+        }
+
+        function redrawCanvas() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            drawGrid();
+            ellipses.forEach(ellipse => {
+                drawEllipse(ellipse.cx, ellipse.cy, ellipse.rx, ellipse.ry, ellipse.rotation, ellipse.minorSign, 'black');
+            });
+        }
+        
+        // Initialize the canvas with the grid showing
+        redrawCanvas();
+
+        // --- Toolbar Buttons ---
+
+        document.getElementById('clearBtn').addEventListener('click', () => {
+            ellipses = [];
+            redrawCanvas();
+        });
+
+        document.getElementById('synthesizeBtn').addEventListener('click', async () => {
+            // This is the data you will send
+            console.log("Sending the following data to the backend:", ellipses);
+            
+            // --- SERVER INTEGRATION TEMPLATE ---
+            // When your server is running, you will uncomment and use this code
+            // to send the ellipses array to your Python script via an HTTP POST request.
+            
+            
+            try {
+                // Change '/api/synthesize' to the actual URL of your Python server endpoint
+                const response = await fetch('http://127.0.0.1:5000/api/synthesize_five_bar', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ ellipses: ellipses })
+                });
+                
+                if (!response.ok) throw new Error("Server responded with an error");
+                
+                // Get the result back from Python
+                const result = await response.json();
+                console.log("Received result from Python:", result);
+                
+                // TODO: Update the UI based on the result (e.g., draw the Five-bar linkage)
+                alert("Synthesis successful! Check console.");
+                
+            } catch (error) {
+                console.error("Error communicating with server:", error);
+                alert("Failed to connect to the synthesis server.");
+            }
+            
+            
+            alert("Button clicked! Look at the code to see the 'fetch' template for server integration.");
+        });
+
+    </script>
+</body>
+</html>
